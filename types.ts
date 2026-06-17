@@ -12,6 +12,12 @@ export interface Character {
   freeText: string;
 }
 
+export interface SceneMetadata {
+  location: string | null;     // 場所
+  timeframe: string | null;    // 時間帯
+  characters: string[] | null; // その場にいるキャラクター
+}
+
 export interface GroundingSource {
   uri: string;
   title: string;
@@ -23,7 +29,7 @@ export interface ResearchResult {
 }
 
 export type StoryLength = 'short' | 'normal' | 'long';
-export type StoryModel = 'gemini-3-flash-preview' | 'gemini-3-pro-preview' | 'gemini-2.5-flash' | 'gemini-2.5-pro';
+export type StoryModel = 'gemini-3.5-flash' | 'gemini-3.1-pro-preview' | 'gemini-3-flash-preview' | 'gemini-3-pro-preview' | 'gemini-2.5-flash' | 'gemini-2.5-pro';
 
 export interface ExportedSettings {
   storyDirection: string;
@@ -37,6 +43,9 @@ export interface ExportedSettings {
   historyLookbackCount?: number;
   thinkingBudget?: number;
   storyHistory?: string[];
+  latestMetadata?: SceneMetadata | null;
+  metadataHistory?: (SceneMetadata | null)[];
+  useMetadata?: boolean;
 }
 
 export interface StoryGenerationResult {
@@ -60,4 +69,7 @@ export interface AppState {
   activeTab: Tab;
   historyLookbackCount: number;
   thinkingBudget: number;
+  latestMetadata?: SceneMetadata | null;
+  metadataHistory?: (SceneMetadata | null)[];
+  useMetadata?: boolean;
 }

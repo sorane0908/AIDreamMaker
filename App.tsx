@@ -5,8 +5,8 @@ import TabButton from './components/TabButton';
 import LoadingSpinner from './components/LoadingSpinner';
 import ResearchEditModal from './components/ResearchEditModal';
 import { SparklesIcon, DownloadIcon, UploadIcon, KeyIcon, ChevronDoubleDownIcon, PencilIcon, TrashIcon, XMarkIcon, Bars3Icon } from './components/icons';
-import { researchWithGoogle, continueStory, rewriteStory, fleshOutCharacter, suggestNextDevelopments } from './services/geminiService';
-import type { Character, ResearchResult, ExportedSettings, StoryLength, StoryGenerationResult, StoryModel, AppState } from './types';
+import { researchWithGoogle, continueStory, rewriteStory, fleshOutCharacter, suggestNextDevelopments, extractSceneMetadata } from './services/geminiService';
+import type { Character, ResearchResult, ExportedSettings, StoryLength, StoryGenerationResult, StoryModel, AppState, SceneMetadata } from './types';
 
 const APP_STATE_STORAGE_KEY = 'yume-novel-maker-state';
 const defaultCharacter: Character = { id: 'initial', name: '', gender: '', age: '', ability: '', personality: '', isOriginal: true, freeText: '' };
@@ -27,7 +27,7 @@ const App: React.FC = () => {
   const [storyLength, setStoryLength] = useState<StoryLength>('normal');
   const [characters, setCharacters] = useState<Character[]>([defaultCharacter]);
   const [prologue, setPrologue] = useState('');
-  const [selectedModel, setSelectedModel] = useState<StoryModel>('gemini-2.5-flash');
+  const [selectedModel, setSelectedModel] = useState<StoryModel>('gemini-3.5-flash');
   const [historyLookbackCount, setHistoryLookbackCount] = useState<number>(4);
   const [thinkingBudget, setThinkingBudget] = useState<number>(0);
 
@@ -48,6 +48,18 @@ const App: React.FC = () => {
   const [userDirective, setUserDirective] = useState('');
   const [isEditingLastSegment, setIsEditingLastSegment] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
+
+  // Metadata tracking (location, timeframe, on-scene characters)
+  const [latestMetadata, setLatestMetadata] = useState<SceneMetadata | null>(null);
+  const [metadataHistory, setMetadataHistory] = useState<(SceneMetadata | null)[]>([]);
+  const [tempEditingText, setTempEditingText] = useState<string>('');
+  const [useMetadata, setUseMetadata] = useState<boolean>(true);
+
+  // Metadata manual editing state
+  const [isEditingMetadata, setIsEditingMetadata] = useState<boolean>(false);
+  const [editLocation, setEditLocation] = useState<string>('');
+  const [editTimeframe, setEditTimeframe] = useState<string>('');
+  const [editCharacters, setEditCharacters] = useState<string>('');
 
   // Delete/Menu State
   const [isMenuOpen, setIsMenuOpen] = useState(false);
@@ -81,7 +93,16 @@ const App: React.FC = () => {
         setStoryLength(savedState.storyLength || 'normal');
         setCharacters(savedState.characters && savedState.characters.length > 0 ? savedState.characters : [defaultCharacter]);
         setPrologue(savedState.prologue || '');
-        setSelectedModel(savedState.selectedModel || 'gemini-2.5-flash');
+        let initialModel: StoryModel = 'gemini-3.5-flash';
+        if (savedState.selectedModel) {
+          const m = savedState.selectedModel;
+          if (m.includes('pro')) {
+            initialModel = 'gemini-3.1-pro-preview';
+          } else {
+            initialModel = 'gemini-3.5-flash';
+          }
+        }
+        setSelectedModel(initialModel);
         setHistoryLookbackCount(savedState.historyLookbackCount || 4);
         setThinkingBudget(savedState.thinkingBudget || 0);
         setResearchSourceTopic(savedState.researchSourceTopic || '');
@@ -92,6 +113,9 @@ const App: React.FC = () => {
         setResearchCharacterResult2(savedState.researchCharacterResult2 || null);
         setStoryHistory(savedState.storyHistory || []);
         setActiveTab(savedState.activeTab || Tab.Settings);
+        setLatestMetadata(savedState.latestMetadata || null);
+        setMetadataHistory(savedState.metadataHistory || []);
+        setUseMetadata(savedState.useMetadata !== undefined ? savedState.useMetadata : true);
       } catch (e) {
         console.error("Failed to load saved state from localStorage", e);
         localStorage.removeItem(APP_STATE_STORAGE_KEY);
@@ -126,13 +150,16 @@ const App: React.FC = () => {
           researchCharacterResult2,
           storyHistory,
           activeTab,
+          latestMetadata,
+          metadataHistory,
+          useMetadata,
       };
       localStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(appState));
   }, [
       storyDirection, storyLength, characters, prologue, selectedModel,
       historyLookbackCount, thinkingBudget, researchSourceTopic, researchSourceResult,
       researchCharacterTopic1, researchCharacterResult1, researchCharacterTopic2,
-      researchCharacterResult2, storyHistory, activeTab
+      researchCharacterResult2, storyHistory, activeTab, latestMetadata, metadataHistory, useMetadata
   ]);
 
 
@@ -181,6 +208,50 @@ const App: React.FC = () => {
     setApiKey(tempApiKey);
     localStorage.setItem('gemini-api-key', tempApiKey);
     alert('APIキーを保存しました。');
+  };
+
+  const handleStartEditMetadata = () => {
+    setEditLocation(latestMetadata?.location || '');
+    setEditTimeframe(latestMetadata?.timeframe || '');
+    setEditCharacters(latestMetadata?.characters ? latestMetadata.characters.join('、') : '');
+    setIsEditingMetadata(true);
+  };
+
+  const handleSaveMetadata = () => {
+    const cleanSpacing = (str: string | null | undefined): string | null => {
+      if (!str) return null;
+      let result = str.trim();
+      // Remove any spaces (half or full width) between Japanese characters
+      const cjkRegex = /([\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9faf])\s+([\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9faf])/g;
+      result = result.replace(cjkRegex, '$1$2');
+      return result.trim();
+    };
+
+    const chars = editCharacters
+      ? editCharacters.split(/[,，、\s]+/).map(c => cleanSpacing(c)).filter((c): c is string => c !== null && c !== '')
+      : [];
+    const updatedMeta: SceneMetadata = {
+      location: cleanSpacing(editLocation),
+      timeframe: cleanSpacing(editTimeframe),
+      characters: chars.length > 0 ? chars : null
+    };
+
+    setLatestMetadata(updatedMeta);
+    // Update the last element in metadataHistory
+    setMetadataHistory(prev => {
+      const updated = [...prev];
+      if (updated.length > 0) {
+        updated[updated.length - 1] = updatedMeta;
+      } else {
+        updated.push(updatedMeta);
+      }
+      return updated;
+    });
+    setIsEditingMetadata(false);
+  };
+
+  const handleCancelEditMetadata = () => {
+    setIsEditingMetadata(false);
   };
 
   const handleApiCall = async (apiFunction: () => Promise<void>) => {
@@ -355,7 +426,7 @@ const App: React.FC = () => {
       handleCloseResearchEditor();
   };
 
-  const handleStartStory = () => {
+  const handleStartStory = async () => {
     if (!storyDirection || !characters[0].name || !prologue) {
       setError('「方向性」「キャラクター(最低1人)」「プロローグ」をすべて入力してください。');
       return;
@@ -377,7 +448,32 @@ const App: React.FC = () => {
     setStoryHistory([processedPrologue]);
     setSuggestions([]);
     setUserDirective('');
+
     setActiveTab(Tab.Story);
+
+    if (apiKey) {
+      if (useMetadata) {
+        setIsLoading(true);
+        setLoadingMessage('プロローグから初期の状況（場所・時間帯など）を解析しています...');
+        try {
+          const extractedMeta = await extractSceneMetadata(apiKey, processedPrologue, null, selectedModel);
+          setLatestMetadata(extractedMeta);
+          setMetadataHistory([extractedMeta]);
+        } catch (e) {
+          console.error("Failed to extract initial metadata from prologue", e);
+          setLatestMetadata(null);
+          setMetadataHistory([null]);
+        } finally {
+          setIsLoading(false);
+        }
+      } else {
+        setLatestMetadata(null);
+        setMetadataHistory([null]);
+      }
+    } else {
+      setLatestMetadata(null);
+      setMetadataHistory([null]);
+    }
   };
 
   const handleContinue = async () => {
@@ -387,12 +483,42 @@ const App: React.FC = () => {
       setError(null);
       setSuggestions([]);
       try {
-        let result = await continueStory(apiKey, storyDirection, storyLength, characters, researchSourceResult, researchCharacterResult1, researchCharacterResult2, storyHistory, userDirective, selectedModel, historyLookbackCount, thinkingBudget);
+        let result = await continueStory(
+          apiKey,
+          storyDirection,
+          storyLength,
+          characters,
+          researchSourceResult,
+          researchCharacterResult1,
+          researchCharacterResult2,
+          storyHistory,
+          userDirective,
+          selectedModel,
+          historyLookbackCount,
+          thinkingBudget,
+          false,
+          useMetadata ? latestMetadata : null // Pass the latest metadata to reduce token and guide continuity
+        );
         
         // If the story is empty, try one more time with a modified prompt.
         if (!result.story || result.story.trim() === '') {
             setLoadingMessage('AIが少し考え込んでいます... 展開を調整して再試行中...');
-            result = await continueStory(apiKey, storyDirection, storyLength, characters, researchSourceResult, researchCharacterResult1, researchCharacterResult2, storyHistory, userDirective, selectedModel, historyLookbackCount, thinkingBudget, true);
+            result = await continueStory(
+              apiKey,
+              storyDirection,
+              storyLength,
+              characters,
+              researchSourceResult,
+              researchCharacterResult1,
+              researchCharacterResult2,
+              storyHistory,
+              userDirective,
+              selectedModel,
+              historyLookbackCount,
+              thinkingBudget,
+              true,
+              useMetadata ? latestMetadata : null
+            );
         }
 
         if (!result.story || result.story.trim() === '') {
@@ -402,6 +528,23 @@ const App: React.FC = () => {
             const newHistory = [...storyHistory, result.story];
             setStoryHistory(newHistory);
             setSuggestions(result.suggestions);
+
+            // Update scene metadata dynamically after successful text generation
+            if (useMetadata) {
+              setLoadingMessage('最新の状況（場所・時間・キャラクターなど）を更新しています...');
+              try {
+                const extractedMeta = await extractSceneMetadata(apiKey, result.story, latestMetadata, selectedModel);
+                setLatestMetadata(extractedMeta);
+                setMetadataHistory(prev => [...prev, extractedMeta]);
+              } catch (e) {
+                console.error("Failed to extract metadata on continue", e);
+                // Fallback to duplicating previous metadata to maintain history array alignment
+                setMetadataHistory(prev => [...prev, latestMetadata]);
+              }
+            } else {
+              setLatestMetadata(null);
+              setMetadataHistory(prev => [...prev, null]);
+            }
         }
         setUserDirective('');
 
@@ -446,6 +589,40 @@ const App: React.FC = () => {
             setStoryHistory(newHistory);
             setUserDirective('');
             setSuggestions(result.suggestions);
+
+            // Re-extract metadata based on the modified segment and predecessor state
+            if (useMetadata) {
+              setLoadingMessage('最新の状況（場所・時間・キャラクターなど）を把握し直しています...');
+              try {
+                const prevMeta = metadataHistory.length > 1 ? metadataHistory[metadataHistory.length - 2] : null;
+                const extractedMeta = await extractSceneMetadata(apiKey, result.story, prevMeta, selectedModel);
+                setLatestMetadata(extractedMeta);
+                setMetadataHistory(prev => {
+                  const updated = [...prev];
+                  if (updated.length > 0) {
+                    updated[updated.length - 1] = extractedMeta;
+                  } else {
+                    updated.push(extractedMeta);
+                  }
+                  return updated;
+                });
+              } catch (e) {
+                console.error("Failed to re-extract metadata on rewrite", e);
+              }
+            } else {
+              setLatestMetadata(null);
+              setMetadataHistory(prev => {
+                const updated = [...prev];
+                if (updated.length > 0) {
+                  updated[updated.length - 1] = null;
+                } else {
+                  updated.push(null);
+                }
+                return updated;
+              });
+            }
+            setUserDirective('');
+            setSuggestions(result.suggestions);
         } catch (e) {
             handleApiError(e, "リライトに失敗しました。");
         } finally {
@@ -461,6 +638,11 @@ const App: React.FC = () => {
     }
     const newHistory = storyHistory.slice(0, -1);
     setStoryHistory(newHistory);
+
+    const newMetaHistory = metadataHistory.slice(0, -1);
+    setMetadataHistory(newMetaHistory);
+    setLatestMetadata(newMetaHistory.length > 0 ? newMetaHistory[newMetaHistory.length - 1] : null);
+
     setSuggestions([]); // Clear suggestions as they are likely outdated
     setIsMenuOpen(false);
   };
@@ -479,6 +661,11 @@ const App: React.FC = () => {
         try {
             const newHistory = storyHistory.slice(0, -1);
             setStoryHistory(newHistory);
+
+            const newMetaHistory = metadataHistory.slice(0, -1);
+            setMetadataHistory(newMetaHistory);
+            setLatestMetadata(newMetaHistory.length > 0 ? newMetaHistory[newMetaHistory.length - 1] : null);
+
             const nextSuggestions = await suggestNextDevelopments(apiKey, newHistory, historyLookbackCount);
             setSuggestions(nextSuggestions);
         } catch (e) {
@@ -524,11 +711,18 @@ const App: React.FC = () => {
           }
           setStoryHistory([]);
           setSuggestions([]);
+          setLatestMetadata(null);
+          setMetadataHistory([]);
           setActiveTab(Tab.Settings);
       } else {
           const newHistory = storyHistory.slice(0, multiDeleteStartIndex);
           setStoryHistory(newHistory);
           setSuggestions([]);
+
+          // 複数ブロックの削除: 削除後に残される最新のメタデータを引き継ぐ
+          const slicedMetaHistory = metadataHistory.slice(0, multiDeleteStartIndex);
+          setMetadataHistory(slicedMetaHistory);
+          setLatestMetadata(slicedMetaHistory.length > 0 ? slicedMetaHistory[slicedMetaHistory.length - 1] : null);
       }
       
       setIsMultiDeleteMode(false);
@@ -552,6 +746,52 @@ const App: React.FC = () => {
     if(storyHistory.length > 0) {
         setStoryHistory([...storyHistory.slice(0, -1), newText]);
     }
+  };
+
+  const handleFinishEditing = async () => {
+      setIsEditingLastSegment(false);
+      const currentText = storyHistory[storyHistory.length - 1] || '';
+      
+      // 内容が変化していない場合は無駄なAPIコールをスキップ
+      if (currentText.trim() === tempEditingText.trim()) {
+          return;
+      }
+
+      if (apiKey) {
+          if (useMetadata) {
+              setIsLoading(true);
+              setLoadingMessage('編集された内容を基に、最新の状況情報を再特定しています...');
+              try {
+                  const prevMeta = metadataHistory.length > 1 ? metadataHistory[metadataHistory.length - 2] : null;
+                  const extractedMeta = await extractSceneMetadata(apiKey, currentText, prevMeta, selectedModel);
+                  setLatestMetadata(extractedMeta);
+                  setMetadataHistory(prev => {
+                      const updated = [...prev];
+                      if (updated.length > 0) {
+                          updated[updated.length - 1] = extractedMeta;
+                      } else {
+                          updated.push(extractedMeta);
+                      }
+                      return updated;
+                  });
+              } catch (e) {
+                  console.error("Failed to extract metadata on finish editing", e);
+              } finally {
+                  setIsLoading(false);
+              }
+          } else {
+              setLatestMetadata(null);
+              setMetadataHistory(prev => {
+                  const updated = [...prev];
+                  if (updated.length > 0) {
+                      updated[updated.length - 1] = null;
+                  } else {
+                      updated.push(null);
+                  }
+                  return updated;
+              });
+          }
+      }
   };
 
   const handleSuggestionClick = (suggestion: string) => {
@@ -590,6 +830,9 @@ const App: React.FC = () => {
       selectedModel,
       historyLookbackCount,
       thinkingBudget,
+      latestMetadata,
+      metadataHistory,
+      useMetadata,
     };
     const dataStr = JSON.stringify(settings, null, 2);
     const blob = new Blob([dataStr], { type: "application/json" });
@@ -621,6 +864,9 @@ const App: React.FC = () => {
       historyLookbackCount,
       thinkingBudget,
       storyHistory, 
+      latestMetadata,
+      metadataHistory,
+      useMetadata,
     };
     const dataStr = JSON.stringify(settings, null, 2);
     const blob = new Blob([dataStr], { type: "application/json" });
@@ -674,14 +920,37 @@ const App: React.FC = () => {
         setResearchSourceResult(parsed.researchSourceResult);
         setResearchCharacterResult1(parsed.researchCharacterResult1 || parsed.researchCharacterResult || null);
         setResearchCharacterResult2(parsed.researchCharacterResult2 || null);
-        setSelectedModel(parsed.selectedModel || 'gemini-2.5-flash');
+        let importedModel: StoryModel = 'gemini-3.5-flash';
+        if (parsed.selectedModel) {
+            const m = parsed.selectedModel;
+            if (m.includes('pro')) {
+                importedModel = 'gemini-3.1-pro-preview';
+            } else {
+                importedModel = 'gemini-3.5-flash';
+            }
+        }
+        setSelectedModel(importedModel);
         setHistoryLookbackCount(parsed.historyLookbackCount || 4);
         setThinkingBudget(parsed.thinkingBudget || 0);
+        setUseMetadata(parsed.useMetadata !== undefined ? parsed.useMetadata : true);
+
+        if (parsed.latestMetadata !== undefined) {
+            setLatestMetadata(parsed.latestMetadata);
+        } else {
+            setLatestMetadata(null);
+        }
 
         if (parsed.storyHistory && Array.isArray(parsed.storyHistory)) {
             setStoryHistory(parsed.storyHistory);
+            
+            if (parsed.metadataHistory !== undefined && Array.isArray(parsed.metadataHistory)) {
+                setMetadataHistory(parsed.metadataHistory);
+            } else {
+                setMetadataHistory(new Array(parsed.storyHistory.length).fill(null));
+            }
             alert("設定と物語の中断データを正常に読み込みました。\n「物語を紡ぎ始める」ボタンを押すと、続きから再開できます。");
         } else {
+            setMetadataHistory([]);
             alert("設定ファイルを正常に読み込みました。");
         }
         
@@ -707,7 +976,7 @@ const App: React.FC = () => {
           setStoryLength('normal');
           setCharacters([{ ...defaultCharacter, id: `char-${Date.now()}` }]);
           setPrologue('');
-          setSelectedModel('gemini-2.5-flash');
+          setSelectedModel('gemini-3.5-flash');
           setHistoryLookbackCount(4);
           setThinkingBudget(0);
           setResearchSourceTopic('');
@@ -719,6 +988,7 @@ const App: React.FC = () => {
           setStoryHistory([]);
           setSuggestions([]);
           setUserDirective('');
+          setUseMetadata(true);
           setError(null);
           setIsMultiDeleteMode(false);
           setEditingResearchType(null);
@@ -764,10 +1034,8 @@ const App: React.FC = () => {
                         onChange={(e) => setSelectedModel(e.target.value as StoryModel)}
                         className="w-full p-2 mt-1 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-400 dark:bg-slate-700 dark:border-slate-600 dark:text-white"
                     >
-                        <option value="gemini-3-flash-preview">gemini-3-flash (最新・高速)</option>
-                        <option value="gemini-3-pro-preview">gemini-3-pro (最新・高品質)</option>
-                        <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                        <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                        <option value="gemini-3.5-flash">gemini-3.5-flash (推奨・高速)</option>
+                        <option value="gemini-3.1-pro-preview">gemini-3.1-pro (熟考・高品質)</option>
                     </select>
                 </div>
                 <div>
@@ -1118,7 +1386,7 @@ const App: React.FC = () => {
                     <div className="mt-6 space-y-4">
                         {isEditingLastSegment ? (
                              <div className="flex gap-2">
-                                 <button onClick={() => setIsEditingLastSegment(false)} className="flex-1 px-6 py-3 bg-sky-500 text-white rounded-lg hover:bg-sky-600 disabled:opacity-50">編集を完了</button>
+                                 <button onClick={handleFinishEditing} className="flex-1 px-6 py-3 bg-sky-500 text-white rounded-lg hover:bg-sky-600 disabled:opacity-50">編集を完了</button>
                              </div>
                         ) : (
                            <div className="flex flex-col gap-4">
@@ -1144,7 +1412,10 @@ const App: React.FC = () => {
                                 <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                                     <button onClick={handleContinue} disabled={!apiKey || isLoading || researching !== null} className="md:col-span-2 px-6 py-3 bg-sky-500 text-white rounded-lg hover:bg-sky-600 disabled:opacity-50 font-bold shadow-sm">続きを生成</button>
                                     <button onClick={handleRewrite} disabled={!apiKey || isLoading || researching !== null || storyHistory.length < 2} className="px-4 py-3 bg-amber-500 text-white rounded-lg hover:bg-amber-600 disabled:opacity-50 shadow-sm">リライト</button>
-                                    <button onClick={() => setIsEditingLastSegment(true)} disabled={isLoading || researching !== null || storyHistory.length < 1} className="px-4 py-3 bg-slate-500 text-white rounded-lg hover:bg-slate-600 disabled:opacity-50 shadow-sm">編集</button>
+                                    <button onClick={() => {
+                                         setTempEditingText(storyHistory[storyHistory.length - 1] || '');
+                                         setIsEditingLastSegment(true);
+                                     }} disabled={isLoading || researching !== null || storyHistory.length < 1} className="px-4 py-3 bg-slate-500 text-white rounded-lg hover:bg-slate-600 disabled:opacity-50 shadow-sm">編集</button>
                                     
                                     {/* Menu Wrapper */}
                                     <div className="relative md:col-span-4">
@@ -1212,10 +1483,8 @@ const App: React.FC = () => {
                                                                 onClick={(e) => e.stopPropagation()}
                                                                 className="w-full p-2 text-sm bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-400 transition-shadow dark:bg-slate-800 dark:border-slate-600 dark:text-white"
                                                             >
-                                                                <option value="gemini-3-flash-preview">gemini-3-flash (最新・高速)</option>
-                                                                <option value="gemini-3-pro-preview">gemini-3-pro (最新・高品質)</option>
-                                                                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                                                                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                                                                <option value="gemini-3.5-flash">gemini-3.5-flash (推奨・高速)</option>
+                                                                <option value="gemini-3.1-pro-preview">gemini-3.1-pro (熟考・高品質)</option>
                                                             </select>
                                                         </div>
 
@@ -1236,6 +1505,108 @@ const App: React.FC = () => {
                                                         </div>
                                                     </div>
 
+                                                    <div className="mb-4">
+                                                        <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300 font-medium">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked={useMetadata}
+                                                                onChange={(e) => setUseMetadata(e.target.checked)}
+                                                                onClick={(e) => e.stopPropagation()}
+                                                                className="rounded border-slate-300 text-sky-500 focus:ring-sky-400 w-4 h-4"
+                                                            />
+                                                            <span className="text-xs font-semibold">最新の状況情報（場所・時間・同席者等）を追跡・利用する</span>
+                                                        </label>
+                                                        <p className="text-[10px] text-slate-500 mt-0.5 pl-6">
+                                                            オフにすると、AIによる自動状況予測が無効化され、以前保持された情報も無視されます。
+                                                        </p>
+                                                    </div>
+
+                                                    {useMetadata && (
+                                                        <div className="mb-4 pt-3 border-t border-slate-200/60 dark:border-slate-700/60">
+                                                            {isEditingMetadata ? (
+                                                                <div className="space-y-3 bg-white p-3 rounded-md border border-slate-200 dark:bg-slate-900 dark:border-slate-700/80">
+                                                                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1 mb-1">
+                                                                        <span className="text-xs font-bold text-slate-700 dark:text-slate-300">🎭 状況の手動設定</span>
+                                                                    </div>
+                                                                    <div className="grid grid-cols-2 gap-2">
+                                                                        <div>
+                                                                            <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">📍 場所</label>
+                                                                            <input
+                                                                                type="text"
+                                                                                value={editLocation}
+                                                                                onChange={(e) => setEditLocation(e.target.value)}
+                                                                                onClick={(e) => e.stopPropagation()}
+                                                                                className="w-full p-1 text-xs bg-slate-50 border border-slate-300 rounded focus:ring-1 focus:ring-sky-400 dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                                                                                placeholder="例: 駅前のカフェ"
+                                                                            />
+                                                                        </div>
+                                                                        <div>
+                                                                            <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">🕒 時間帯</label>
+                                                                            <input
+                                                                                type="text"
+                                                                                value={editTimeframe}
+                                                                                onChange={(e) => setEditTimeframe(e.target.value)}
+                                                                                onClick={(e) => e.stopPropagation()}
+                                                                                className="w-full p-1 text-xs bg-slate-50 border border-slate-300 rounded focus:ring-1 focus:ring-sky-400 dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                                                                                placeholder="例: 深夜"
+                                                                            />
+                                                                        </div>
+                                                                    </div>
+                                                                    <div>
+                                                                        <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5">👤 同席人物 (カンマ等で区切る)</label>
+                                                                        <input
+                                                                            type="text"
+                                                                            value={editCharacters}
+                                                                            onChange={(e) => setEditCharacters(e.target.value)}
+                                                                            onClick={(e) => e.stopPropagation()}
+                                                                            className="w-full p-1 text-xs bg-slate-50 border border-slate-300 rounded focus:ring-1 focus:ring-sky-400 dark:bg-slate-800 dark:border-slate-700 dark:text-white"
+                                                                            placeholder="例: アリス, ルイス"
+                                                                        />
+                                                                    </div>
+                                                                    <div className="flex justify-end gap-2 text-[11px] pt-1 border-t border-slate-100 dark:border-slate-800">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                handleCancelEditMetadata();
+                                                                            }}
+                                                                            className="px-2 py-0.5 text-slate-600 hover:bg-slate-100 rounded dark:text-slate-300 dark:hover:bg-slate-800"
+                                                                        >
+                                                                            キャンセル
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={(e) => {
+                                                                                e.stopPropagation();
+                                                                                handleSaveMetadata();
+                                                                            }}
+                                                                            className="px-2.5 py-0.5 bg-sky-500 text-white rounded hover:bg-sky-600 font-medium"
+                                                                        >
+                                                                            保存する
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                <div className="flex items-center justify-between text-xs bg-white/70 p-2 rounded-lg border border-slate-200/50 dark:bg-slate-800/70 dark:border-slate-700/50">
+                                                                    <span className="text-slate-600 dark:text-slate-400 font-semibold flex items-center gap-1">
+                                                                        <span>🎭</span>
+                                                                        <span>状況を手動修正する</span>
+                                                                    </span>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
+                                                                            handleStartEditMetadata();
+                                                                        }}
+                                                                        className="text-sky-600 hover:text-sky-700 font-bold dark:text-sky-400 dark:hover:text-sky-300 transition-colors"
+                                                                    >
+                                                                        ✍️ 手動設定する
+                                                                    </button>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    )}
+
                                                     <div>
                                                         <label className="block text-xs font-medium text-slate-600 mb-1 dark:text-slate-300">物語の方向性</label>
                                                         <textarea
@@ -1250,6 +1621,60 @@ const App: React.FC = () => {
                                             </div>
                                         )}
                                     </div>
+                                </div>
+
+                                <div className="mt-4 p-3 bg-slate-50 border border-slate-200 rounded-lg dark:bg-slate-800 dark:border-slate-700/50 shadow-sm">
+                                    <div className="flex items-center justify-between gap-4 mb-2">
+                                        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                                            <span>🎭 最新の状況（自動追跡）</span>
+                                            <span className={`inline-block w-2 h-2 rounded-full ${useMetadata ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}></span>
+                                        </div>
+                                        <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer hover:opacity-85">
+                                            <input
+                                                type="checkbox"
+                                                checked={useMetadata}
+                                                onChange={(e) => setUseMetadata(e.target.checked)}
+                                                className="rounded border-slate-300 text-sky-500 focus:ring-sky-400 w-3.5 h-3.5"
+                                            />
+                                            <span>状況データを使用する</span>
+                                        </label>
+                                    </div>
+                                    
+                                    {useMetadata ? (
+                                        latestMetadata && (latestMetadata.location || latestMetadata.timeframe || (latestMetadata.characters && latestMetadata.characters.length > 0)) ? (
+                                            <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs md:text-sm text-slate-600 dark:text-slate-300">
+                                                {latestMetadata.location && (
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-sky-500">📍</span>
+                                                        <span className="font-semibold text-slate-500 dark:text-slate-400">場所:</span>
+                                                        <span className="font-medium text-slate-800 dark:text-slate-200">{latestMetadata.location}</span>
+                                                    </div>
+                                                )}
+                                                {latestMetadata.timeframe && (
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-amber-500">🕒</span>
+                                                        <span className="font-semibold text-slate-500 dark:text-slate-400">時間帯:</span>
+                                                        <span className="font-medium text-slate-800 dark:text-slate-200">{latestMetadata.timeframe}</span>
+                                                    </div>
+                                                )}
+                                                {latestMetadata.characters && latestMetadata.characters.length > 0 && (
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="text-purple-500">👤</span>
+                                                        <span className="font-semibold text-slate-500 dark:text-slate-400">同席人物:</span>
+                                                        <span className="font-medium text-slate-800 dark:text-slate-200">{latestMetadata.characters.join('、')}</span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ) : (
+                                            <p className="text-xs text-slate-400 dark:text-slate-500">
+                                                まだ状況情報が自動解析されていません。物語を先へ進めると自動検出されます。
+                                            </p>
+                                        )
+                                    ) : (
+                                        <div className="text-xs text-slate-500 dark:text-slate-400 bg-slate-100 p-2 rounded dark:bg-slate-700/50">
+                                            状況データが「無効（オフ）」です。AIによる誤認識が酷い場合や、過去のすべての文脈を自由につなげたい場合はこのまま執筆を進めてください。
+                                        </div>
+                                    )}
                                 </div>
                            </div>
                         )}
@@ -1327,7 +1752,7 @@ const App: React.FC = () => {
             <p className="mt-2">
                 Created by <a href="https://x.com/skysound98" target="_blank" rel="noopener noreferrer" className="text-sky-600 hover:underline dark:text-sky-400">@skysound98</a>
             </p>
-            <p className="mt-2">v2.0</p>
+            <p className="mt-2">v3.0</p>
         </footer>
       </div>
       {showScrollToBottomButton && (
