@@ -1065,6 +1065,20 @@ const App: React.FC = () => {
                     </div>
                 </div>
             </div>
+            <div className="mt-4 pt-4 border-t border-slate-200/60 dark:border-slate-700/60">
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300 font-semibold select-none">
+                    <input
+                        type="checkbox"
+                        checked={useMetadata}
+                        onChange={(e) => setUseMetadata(e.target.checked)}
+                        className="rounded border-slate-300 text-sky-500 focus:ring-sky-400 w-4.5 h-4.5 cursor-pointer"
+                    />
+                    <span className="text-sm">最新の状況情報（場所・時間・同席者等）を自動追跡・利用する</span>
+                </label>
+                <p className="text-xs text-slate-500 mt-1 pl-6.5 dark:text-slate-400">
+                    有効にすると、物語生成時にAIが背後の状況（場所、時間帯、キャラクター等）を自動で抽出・更新し、より一貫性のある続きを執筆できるようにコンテキストに組み込みます。不要な場合はオフにできます。
+                </p>
+            </div>
         </>
       )}
       {renderSection("方向性", "物語の全体的な概要、ジャンル、雰囲気などを決定します。",

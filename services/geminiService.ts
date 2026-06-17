@@ -147,7 +147,7 @@ const buildStoryPrompt = (
     const recentHistory = history.length > historyLookbackCount ? history.slice(-historyLookbackCount) : history;
 
     // A more concise system prompt
-    let fullPrompt = `プロの小説家として、主人公(私)の一人称視点で物語を執筆。
+    let fullPrompt = `プロの小説家として物語を執筆。視点については、原則として主人公(私)の一人称視点を使用してください（ただし、設定の「方向性」や「指示」などで三人称視点等、異なる視点や記述方法が指定または明示されている場合は、その指定を優先してください）。
 文字数は約${lengthMap[storyLength]}文字。描写は登場人物の変化を反映させること。
 
 # ルール
