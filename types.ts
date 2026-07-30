@@ -46,6 +46,8 @@ export interface ExportedSettings {
   latestMetadata?: SceneMetadata | null;
   metadataHistory?: (SceneMetadata | null)[];
   useMetadata?: boolean;
+  directivesHistory?: string[];
+  latestBlockDirective?: string;
 }
 
 export interface StoryGenerationResult {
@@ -72,4 +74,6 @@ export interface AppState {
   latestMetadata?: SceneMetadata | null;
   metadataHistory?: (SceneMetadata | null)[];
   useMetadata?: boolean;
+  directivesHistory?: string[];
+  latestBlockDirective?: string;
 }

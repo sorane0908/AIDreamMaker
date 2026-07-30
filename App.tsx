@@ -46,8 +46,11 @@ const App: React.FC = () => {
   // Story State
   const [storyHistory, setStoryHistory] = useState<string[]>([]);
   const [userDirective, setUserDirective] = useState('');
+  const [latestBlockDirective, setLatestBlockDirective] = useState<string>('');
+  const [directivesHistory, setDirectivesHistory] = useState<string[]>([]);
   const [isEditingLastSegment, setIsEditingLastSegment] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [showEmptyRewriteConfirmModal, setShowEmptyRewriteConfirmModal] = useState<boolean>(false);
 
   // Metadata tracking (location, timeframe, on-scene characters)
   const [latestMetadata, setLatestMetadata] = useState<SceneMetadata | null>(null);
@@ -112,6 +115,8 @@ const App: React.FC = () => {
         setResearchCharacterTopic2(savedState.researchCharacterTopic2 || '');
         setResearchCharacterResult2(savedState.researchCharacterResult2 || null);
         setStoryHistory(savedState.storyHistory || []);
+        setDirectivesHistory(savedState.directivesHistory || []);
+        setLatestBlockDirective(savedState.latestBlockDirective || '');
         setActiveTab(savedState.activeTab || Tab.Settings);
         setLatestMetadata(savedState.latestMetadata || null);
         setMetadataHistory(savedState.metadataHistory || []);
@@ -153,13 +158,16 @@ const App: React.FC = () => {
           latestMetadata,
           metadataHistory,
           useMetadata,
+          directivesHistory,
+          latestBlockDirective,
       };
       localStorage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(appState));
   }, [
       storyDirection, storyLength, characters, prologue, selectedModel,
       historyLookbackCount, thinkingBudget, researchSourceTopic, researchSourceResult,
       researchCharacterTopic1, researchCharacterResult1, researchCharacterTopic2,
-      researchCharacterResult2, storyHistory, activeTab, latestMetadata, metadataHistory, useMetadata
+      researchCharacterResult2, storyHistory, activeTab, latestMetadata, metadataHistory, useMetadata,
+      directivesHistory, latestBlockDirective
   ]);
 
 
@@ -446,6 +454,8 @@ const App: React.FC = () => {
     setError(null);
     const processedPrologue = prologue.replace(/{{char}}/g, "私");
     setStoryHistory([processedPrologue]);
+    setDirectivesHistory(['']);
+    setLatestBlockDirective('');
     setSuggestions([]);
     setUserDirective('');
 
@@ -527,6 +537,8 @@ const App: React.FC = () => {
         } else {
             const newHistory = [...storyHistory, result.story];
             setStoryHistory(newHistory);
+            setDirectivesHistory(prev => [...prev, userDirective]);
+            setLatestBlockDirective(userDirective);
             setSuggestions(result.suggestions);
 
             // Update scene metadata dynamically after successful text generation
@@ -556,11 +568,7 @@ const App: React.FC = () => {
     });
   };
 
-  const handleRewrite = async () => {
-      if (!userDirective || storyHistory.length < 2) {
-        setError(userDirective ? 'リライト対象の文章がありません。プロローグはリライトできません。' : 'リライトの指示を入力してください。');
-        return;
-      }
+  const executeRewriteProcess = async (isDirectiveProvided: boolean) => {
       await handleApiCall(async () => {
         setIsLoading(true);
         setLoadingMessage('運命を書き換えています...');
@@ -571,64 +579,170 @@ const App: React.FC = () => {
             // Context excludes the last segment which is being rewritten
             const contextHistory = storyHistory.slice(0, -1);
             
-            const result = await rewriteStory(
-              apiKey, 
-              lastSegment, 
-              userDirective, 
-              characters,
-              contextHistory,
-              historyLookbackCount,
-              researchSourceResult,
-              researchCharacterResult1,
-              researchCharacterResult2,
-              selectedModel, 
-              thinkingBudget
-            );
-            
-            const newHistory = [...storyHistory.slice(0, -1), result.story];
-            setStoryHistory(newHistory);
-            setUserDirective('');
-            setSuggestions(result.suggestions);
-
-            // Re-extract metadata based on the modified segment and predecessor state
-            if (useMetadata) {
-              setLoadingMessage('最新の状況（場所・時間・キャラクターなど）を把握し直しています...');
-              try {
-                const prevMeta = metadataHistory.length > 1 ? metadataHistory[metadataHistory.length - 2] : null;
-                const extractedMeta = await extractSceneMetadata(apiKey, result.story, prevMeta, selectedModel);
-                setLatestMetadata(extractedMeta);
-                setMetadataHistory(prev => {
-                  const updated = [...prev];
-                  if (updated.length > 0) {
-                    updated[updated.length - 1] = extractedMeta;
-                  } else {
-                    updated.push(extractedMeta);
-                  }
-                  return updated;
-                });
-              } catch (e) {
-                console.error("Failed to re-extract metadata on rewrite", e);
-              }
-            } else {
-              setLatestMetadata(null);
-              setMetadataHistory(prev => {
+            if (isDirectiveProvided) {
+              const result = await rewriteStory(
+                apiKey, 
+                lastSegment, 
+                userDirective, 
+                characters,
+                contextHistory,
+                historyLookbackCount,
+                researchSourceResult,
+                researchCharacterResult1,
+                researchCharacterResult2,
+                selectedModel, 
+                thinkingBudget
+              );
+              
+              const newHistory = [...storyHistory.slice(0, -1), result.story];
+              setStoryHistory(newHistory);
+              setDirectivesHistory(prev => {
                 const updated = [...prev];
                 if (updated.length > 0) {
-                  updated[updated.length - 1] = null;
+                  updated[updated.length - 1] = userDirective;
                 } else {
-                  updated.push(null);
+                  updated.push(userDirective);
                 }
                 return updated;
               });
+              setLatestBlockDirective(userDirective);
+              setUserDirective('');
+              setSuggestions(result.suggestions);
+
+              // Re-extract metadata based on the modified segment and predecessor state
+              if (useMetadata) {
+                setLoadingMessage('最新の状況（場所・時間・キャラクターなど）を把握し直しています...');
+                try {
+                  const prevMeta = metadataHistory.length > 1 ? metadataHistory[metadataHistory.length - 2] : null;
+                  const extractedMeta = await extractSceneMetadata(apiKey, result.story, prevMeta, selectedModel);
+                  setLatestMetadata(extractedMeta);
+                  setMetadataHistory(prev => {
+                    const updated = [...prev];
+                    if (updated.length > 0) {
+                      updated[updated.length - 1] = extractedMeta;
+                    } else {
+                      updated.push(extractedMeta);
+                    }
+                    return updated;
+                  });
+                } catch (e) {
+                  console.error("Failed to re-extract metadata on rewrite", e);
+                }
+              } else {
+                setLatestMetadata(null);
+                setMetadataHistory(prev => {
+                  const updated = [...prev];
+                  if (updated.length > 0) {
+                    updated[updated.length - 1] = null;
+                  } else {
+                    updated.push(null);
+                  }
+                  return updated;
+                });
+              }
+            } else {
+              // 指示文がない場合：最新ブロック作成時の指示文で新規作成
+              const targetDirective = latestBlockDirective || (directivesHistory.length > 1 ? directivesHistory[directivesHistory.length - 1] : '');
+              let result = await continueStory(
+                apiKey,
+                storyDirection,
+                storyLength,
+                characters,
+                researchSourceResult,
+                researchCharacterResult1,
+                researchCharacterResult2,
+                contextHistory,
+                targetDirective,
+                selectedModel,
+                historyLookbackCount,
+                thinkingBudget,
+                false,
+                useMetadata ? (metadataHistory.length > 1 ? metadataHistory[metadataHistory.length - 2] : null) : null
+              );
+
+              if (!result.story || result.story.trim() === '') {
+                setLoadingMessage('AIが少し考え込んでいます... 展開を調整して再試行中...');
+                result = await continueStory(
+                  apiKey,
+                  storyDirection,
+                  storyLength,
+                  characters,
+                  researchSourceResult,
+                  researchCharacterResult1,
+                  researchCharacterResult2,
+                  contextHistory,
+                  targetDirective,
+                  selectedModel,
+                  historyLookbackCount,
+                  thinkingBudget,
+                  true,
+                  useMetadata ? (metadataHistory.length > 1 ? metadataHistory[metadataHistory.length - 2] : null) : null
+                );
+              }
+
+              if (!result.story || result.story.trim() === '') {
+                setError("AIが物語の続きを再生成できませんでした。");
+                setSuggestions([]);
+              } else {
+                const newHistory = [...storyHistory.slice(0, -1), result.story];
+                setStoryHistory(newHistory);
+                setSuggestions(result.suggestions);
+
+                if (useMetadata) {
+                  setLoadingMessage('最新の状況（場所・時間・キャラクターなど）を把握し直しています...');
+                  try {
+                    const prevMeta = metadataHistory.length > 1 ? metadataHistory[metadataHistory.length - 2] : null;
+                    const extractedMeta = await extractSceneMetadata(apiKey, result.story, prevMeta, selectedModel);
+                    setLatestMetadata(extractedMeta);
+                    setMetadataHistory(prev => {
+                      const updated = [...prev];
+                      if (updated.length > 0) {
+                        updated[updated.length - 1] = extractedMeta;
+                      } else {
+                        updated.push(extractedMeta);
+                      }
+                      return updated;
+                    });
+                  } catch (e) {
+                    console.error("Failed to re-extract metadata on rewrite", e);
+                  }
+                } else {
+                  setLatestMetadata(null);
+                  setMetadataHistory(prev => {
+                    const updated = [...prev];
+                    if (updated.length > 0) {
+                      updated[updated.length - 1] = null;
+                    } else {
+                      updated.push(null);
+                    }
+                    return updated;
+                  });
+                }
+              }
+              setUserDirective('');
             }
-            setUserDirective('');
-            setSuggestions(result.suggestions);
         } catch (e) {
             handleApiError(e, "リライトに失敗しました。");
         } finally {
             setIsLoading(false);
         }
       });
+  };
+
+  const handleRewrite = async () => {
+      if (storyHistory.length < 2) {
+        setError('リライト対象の文章がありません。プロローグはリライトできません。');
+        return;
+      }
+
+      const isDirectiveProvided = Boolean(userDirective && userDirective.trim() !== '');
+
+      if (!isDirectiveProvided) {
+        setShowEmptyRewriteConfirmModal(true);
+        return;
+      }
+
+      await executeRewriteProcess(true);
   };
 
   const handleDeleteSimple = () => {
@@ -638,6 +752,10 @@ const App: React.FC = () => {
     }
     const newHistory = storyHistory.slice(0, -1);
     setStoryHistory(newHistory);
+
+    const newDirectives = directivesHistory.slice(0, -1);
+    setDirectivesHistory(newDirectives);
+    setLatestBlockDirective(newDirectives.length > 0 ? newDirectives[newDirectives.length - 1] : '');
 
     const newMetaHistory = metadataHistory.slice(0, -1);
     setMetadataHistory(newMetaHistory);
@@ -661,6 +779,10 @@ const App: React.FC = () => {
         try {
             const newHistory = storyHistory.slice(0, -1);
             setStoryHistory(newHistory);
+
+            const newDirectives = directivesHistory.slice(0, -1);
+            setDirectivesHistory(newDirectives);
+            setLatestBlockDirective(newDirectives.length > 0 ? newDirectives[newDirectives.length - 1] : '');
 
             const newMetaHistory = metadataHistory.slice(0, -1);
             setMetadataHistory(newMetaHistory);
@@ -710,6 +832,8 @@ const App: React.FC = () => {
               return;
           }
           setStoryHistory([]);
+          setDirectivesHistory([]);
+          setLatestBlockDirective('');
           setSuggestions([]);
           setLatestMetadata(null);
           setMetadataHistory([]);
@@ -717,6 +841,9 @@ const App: React.FC = () => {
       } else {
           const newHistory = storyHistory.slice(0, multiDeleteStartIndex);
           setStoryHistory(newHistory);
+          const slicedDirectives = directivesHistory.slice(0, multiDeleteStartIndex);
+          setDirectivesHistory(slicedDirectives);
+          setLatestBlockDirective(slicedDirectives.length > 0 ? slicedDirectives[slicedDirectives.length - 1] : '');
           setSuggestions([]);
 
           // 複数ブロックの削除: 削除後に残される最新のメタデータを引き継ぐ
@@ -833,6 +960,8 @@ const App: React.FC = () => {
       latestMetadata,
       metadataHistory,
       useMetadata,
+      directivesHistory,
+      latestBlockDirective,
     };
     const dataStr = JSON.stringify(settings, null, 2);
     const blob = new Blob([dataStr], { type: "application/json" });
@@ -867,6 +996,8 @@ const App: React.FC = () => {
       latestMetadata,
       metadataHistory,
       useMetadata,
+      directivesHistory,
+      latestBlockDirective,
     };
     const dataStr = JSON.stringify(settings, null, 2);
     const blob = new Blob([dataStr], { type: "application/json" });
@@ -948,9 +1079,26 @@ const App: React.FC = () => {
             } else {
                 setMetadataHistory(new Array(parsed.storyHistory.length).fill(null));
             }
+
+            if (parsed.directivesHistory && Array.isArray(parsed.directivesHistory)) {
+                setDirectivesHistory(parsed.directivesHistory);
+            } else {
+                setDirectivesHistory(new Array(parsed.storyHistory.length).fill(''));
+            }
+
+            if (parsed.latestBlockDirective !== undefined) {
+                setLatestBlockDirective(parsed.latestBlockDirective);
+            } else if (parsed.directivesHistory && parsed.directivesHistory.length > 0) {
+                setLatestBlockDirective(parsed.directivesHistory[parsed.directivesHistory.length - 1]);
+            } else {
+                setLatestBlockDirective('');
+            }
+
             alert("設定と物語の中断データを正常に読み込みました。\n「物語を紡ぎ始める」ボタンを押すと、続きから再開できます。");
         } else {
             setMetadataHistory([]);
+            setDirectivesHistory([]);
+            setLatestBlockDirective('');
             alert("設定ファイルを正常に読み込みました。");
         }
         
@@ -986,6 +1134,8 @@ const App: React.FC = () => {
           setResearchCharacterTopic2('');
           setResearchCharacterResult2(null);
           setStoryHistory([]);
+          setDirectivesHistory([]);
+          setLatestBlockDirective('');
           setSuggestions([]);
           setUserDirective('');
           setUseMetadata(true);
@@ -1766,7 +1916,7 @@ const App: React.FC = () => {
             <p className="mt-2">
                 Created by <a href="https://x.com/skysound98" target="_blank" rel="noopener noreferrer" className="text-sky-600 hover:underline dark:text-sky-400">@skysound98</a>
             </p>
-            <p className="mt-2">v3.0</p>
+            <p className="mt-2">v3.1</p>
         </footer>
       </div>
       {showScrollToBottomButton && (
@@ -1785,6 +1935,36 @@ const App: React.FC = () => {
         researchResult={currentResult}
         topicName={currentName}
       />
+      {showEmptyRewriteConfirmModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-800 rounded-xl max-w-md w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 space-y-4">
+            <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+              <SparklesIcon className="w-5 h-5 text-amber-500" />
+              <span>リライトの確認</span>
+            </h3>
+            <p className="text-slate-600 dark:text-slate-300 text-sm leading-relaxed">
+              最新ブロックを書き直しますか？
+            </p>
+            <div className="flex justify-end gap-3 pt-2">
+              <button
+                onClick={() => setShowEmptyRewriteConfirmModal(false)}
+                className="px-4 py-2 text-sm bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg dark:bg-slate-700 dark:text-slate-300 dark:hover:bg-slate-600 transition-colors"
+              >
+                キャンセル
+              </button>
+              <button
+                onClick={() => {
+                  setShowEmptyRewriteConfirmModal(false);
+                  executeRewriteProcess(false);
+                }}
+                className="px-4 py-2 text-sm bg-amber-500 text-white font-bold hover:bg-amber-600 rounded-lg shadow-sm transition-colors"
+              >
+                書き直す
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
