@@ -2,6 +2,11 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import type { GroundingSource, Character, ResearchResult, StoryLength, StoryGenerationResult, StoryModel, SceneMetadata } from '../types';
 
+export const normalizeLineBreaks = (text: string | null | undefined): string => {
+  if (!text) return '';
+  return text.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n');
+};
+
 export const resolveModelName = (modelName: string): string => {
   const model = modelName.trim().toLowerCase();
   if (model.includes('pro') || model.includes('3.1-pro') || model.includes('2.5-pro')) {
@@ -57,7 +62,7 @@ export const researchWithGoogle = async (apiKey: string, prompt: string, type: '
     
     const uniqueSources = Array.from(new Map(sources.map(item => [item.uri, item])).values());
 
-    return { text: response.text, sources: uniqueSources };
+    return { text: normalizeLineBreaks(response.text), sources: uniqueSources };
 };
 
 export const fleshOutCharacter = async (
@@ -107,7 +112,10 @@ ${researchText || 'なし'}
   try {
     const jsonStr = response.text.trim();
     const parsed = JSON.parse(jsonStr);
-    return parsed as Partial<Pick<Character, 'personality' | 'ability'>>;
+    return {
+      personality: normalizeLineBreaks(parsed.personality),
+      ability: normalizeLineBreaks(parsed.ability),
+    };
   } catch (e) {
     console.error("Failed to parse character flesh out response:", e);
     return {};
@@ -269,10 +277,13 @@ export const continueStory = async (
   try {
     const jsonStr = response.text.trim();
     const parsed = JSON.parse(jsonStr);
-    return parsed as StoryGenerationResult;
+    return {
+      story: normalizeLineBreaks(parsed.story),
+      suggestions: (parsed.suggestions || []).map((s: string) => normalizeLineBreaks(s)),
+    };
   } catch (e) {
     console.error("Failed to parse continueStory response:", e);
-    return { story: response.text, suggestions: [] };
+    return { story: normalizeLineBreaks(response.text), suggestions: [] };
   }
 }
 
@@ -368,10 +379,13 @@ ${rewriteInstruction}
   try {
     const jsonStr = response.text.trim();
     const parsed = JSON.parse(jsonStr);
-    return parsed as StoryGenerationResult;
+    return {
+      story: normalizeLineBreaks(parsed.story),
+      suggestions: (parsed.suggestions || []).map((s: string) => normalizeLineBreaks(s)),
+    };
   } catch (e) {
     console.error("Failed to parse rewriteStory response:", e);
-    return { story: response.text, suggestions: [] };
+    return { story: normalizeLineBreaks(response.text), suggestions: [] };
   }
 }
 
@@ -411,7 +425,7 @@ ${recentHistory.join('\n\n')}
   try {
     const jsonStr = response.text.trim();
     const parsed = JSON.parse(jsonStr);
-    return parsed.suggestions as string[];
+    return ((parsed.suggestions as string[]) || []).map((s: string) => normalizeLineBreaks(s));
   } catch (e) {
     console.error("Failed to parse suggestions:", e);
     return [];

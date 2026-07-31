@@ -5,7 +5,7 @@ import TabButton from './components/TabButton';
 import LoadingSpinner from './components/LoadingSpinner';
 import ResearchEditModal from './components/ResearchEditModal';
 import { SparklesIcon, DownloadIcon, UploadIcon, KeyIcon, ChevronDoubleDownIcon, PencilIcon, TrashIcon, XMarkIcon, Bars3Icon } from './components/icons';
-import { researchWithGoogle, continueStory, rewriteStory, fleshOutCharacter, suggestNextDevelopments, extractSceneMetadata } from './services/geminiService';
+import { researchWithGoogle, continueStory, rewriteStory, fleshOutCharacter, suggestNextDevelopments, extractSceneMetadata, normalizeLineBreaks } from './services/geminiService';
 import type { Character, ResearchResult, ExportedSettings, StoryLength, StoryGenerationResult, StoryModel, AppState, SceneMetadata } from './types';
 
 const APP_STATE_STORAGE_KEY = 'yume-novel-maker-state';
@@ -114,7 +114,7 @@ const App: React.FC = () => {
         setResearchCharacterResult1(savedState.researchCharacterResult1 || null);
         setResearchCharacterTopic2(savedState.researchCharacterTopic2 || '');
         setResearchCharacterResult2(savedState.researchCharacterResult2 || null);
-        setStoryHistory(savedState.storyHistory || []);
+        setStoryHistory((savedState.storyHistory || []).map(normalizeLineBreaks));
         setDirectivesHistory(savedState.directivesHistory || []);
         setLatestBlockDirective(savedState.latestBlockDirective || '');
         setActiveTab(savedState.activeTab || Tab.Settings);
@@ -452,7 +452,7 @@ const App: React.FC = () => {
     }
 
     setError(null);
-    const processedPrologue = prologue.replace(/{{char}}/g, "私");
+    const processedPrologue = normalizeLineBreaks(prologue.replace(/{{char}}/g, "私"));
     setStoryHistory([processedPrologue]);
     setDirectivesHistory(['']);
     setLatestBlockDirective('');
@@ -750,6 +750,7 @@ const App: React.FC = () => {
         setError("削除できる物語のブロックがありません。");
         return;
     }
+    const deletedDirective = directivesHistory[directivesHistory.length - 1];
     const newHistory = storyHistory.slice(0, -1);
     setStoryHistory(newHistory);
 
@@ -761,6 +762,10 @@ const App: React.FC = () => {
     setMetadataHistory(newMetaHistory);
     setLatestMetadata(newMetaHistory.length > 0 ? newMetaHistory[newMetaHistory.length - 1] : null);
 
+    if (deletedDirective) {
+      setUserDirective(deletedDirective);
+    }
+
     setSuggestions([]); // Clear suggestions as they are likely outdated
     setIsMenuOpen(false);
   };
@@ -770,6 +775,7 @@ const App: React.FC = () => {
         setError("削除できる物語のブロックがありません。");
         return;
     }
+    const deletedDirective = directivesHistory[directivesHistory.length - 1];
     setIsMenuOpen(false); // Close immediately for snappier UI
     await handleApiCall(async () => {
         setIsLoading(true);
@@ -787,6 +793,10 @@ const App: React.FC = () => {
             const newMetaHistory = metadataHistory.slice(0, -1);
             setMetadataHistory(newMetaHistory);
             setLatestMetadata(newMetaHistory.length > 0 ? newMetaHistory[newMetaHistory.length - 1] : null);
+
+            if (deletedDirective) {
+              setUserDirective(deletedDirective);
+            }
 
             const nextSuggestions = await suggestNextDevelopments(apiKey, newHistory, historyLookbackCount);
             setSuggestions(nextSuggestions);
@@ -834,16 +844,21 @@ const App: React.FC = () => {
           setStoryHistory([]);
           setDirectivesHistory([]);
           setLatestBlockDirective('');
+          setUserDirective('');
           setSuggestions([]);
           setLatestMetadata(null);
           setMetadataHistory([]);
           setActiveTab(Tab.Settings);
       } else {
+          const deletedDirective = directivesHistory[multiDeleteStartIndex];
           const newHistory = storyHistory.slice(0, multiDeleteStartIndex);
           setStoryHistory(newHistory);
           const slicedDirectives = directivesHistory.slice(0, multiDeleteStartIndex);
           setDirectivesHistory(slicedDirectives);
           setLatestBlockDirective(slicedDirectives.length > 0 ? slicedDirectives[slicedDirectives.length - 1] : '');
+          if (deletedDirective) {
+              setUserDirective(deletedDirective);
+          }
           setSuggestions([]);
 
           // 複数ブロックの削除: 削除後に残される最新のメタデータを引き継ぐ
@@ -1072,7 +1087,7 @@ const App: React.FC = () => {
         }
 
         if (parsed.storyHistory && Array.isArray(parsed.storyHistory)) {
-            setStoryHistory(parsed.storyHistory);
+            setStoryHistory(parsed.storyHistory.map(normalizeLineBreaks));
             
             if (parsed.metadataHistory !== undefined && Array.isArray(parsed.metadataHistory)) {
                 setMetadataHistory(parsed.metadataHistory);
@@ -1502,7 +1517,7 @@ const App: React.FC = () => {
                         
                         const content = isLastSegment && isEditingLastSegment && !isMultiDeleteMode
                             ? <textarea key={`text-${index}`} value={part} onChange={(e) => handleEditLastSegment(e.target.value)} className="w-full h-48 p-2 bg-white/80 border border-sky-300 rounded-lg focus:ring-2 focus:ring-sky-400 dark:bg-slate-700 dark:border-sky-700 dark:text-slate-100" />
-                            : <p key={`p-${index}`} className="whitespace-pre-wrap text-slate-800 dark:text-slate-200">{part}</p>;
+                            : <p key={`p-${index}`} className="whitespace-pre-wrap text-slate-800 dark:text-slate-200">{normalizeLineBreaks(part)}</p>;
                         
                         return (
                             <div 
@@ -1916,7 +1931,7 @@ const App: React.FC = () => {
             <p className="mt-2">
                 Created by <a href="https://x.com/skysound98" target="_blank" rel="noopener noreferrer" className="text-sky-600 hover:underline dark:text-sky-400">@skysound98</a>
             </p>
-            <p className="mt-2">v3.1</p>
+            <p className="mt-2">v3.2</p>
         </footer>
       </div>
       {showScrollToBottomButton && (
