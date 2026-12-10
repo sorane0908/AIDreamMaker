@@ -1,15 +1,23 @@
 
 import React, { useState, useId, useRef, useEffect } from 'react';
-import { Tab } from './constants';
+import { Tab, STORY_MODELS } from './constants';
 import TabButton from './components/TabButton';
 import LoadingSpinner from './components/LoadingSpinner';
 import ResearchEditModal from './components/ResearchEditModal';
 import { SparklesIcon, DownloadIcon, UploadIcon, KeyIcon, ChevronDoubleDownIcon, PencilIcon, TrashIcon, XMarkIcon, Bars3Icon } from './components/icons';
-import { researchWithGoogle, continueStory, rewriteStory, fleshOutCharacter, suggestNextDevelopments, extractSceneMetadata, normalizeLineBreaks } from './services/geminiService';
+import { researchWithGoogle, continueStory, rewriteStory, fleshOutCharacter, suggestNextDevelopments, extractSceneMetadata, normalizeLineBreaks, resolveModelName } from './services/geminiService';
 import type { Character, ResearchResult, ExportedSettings, StoryLength, StoryGenerationResult, StoryModel, AppState, SceneMetadata } from './types';
 
 const APP_STATE_STORAGE_KEY = 'yume-novel-maker-state';
 const defaultCharacter: Character = { id: 'initial', name: '', gender: '', age: '', ability: '', personality: '', isOriginal: true, freeText: '' };
+
+const getThinkingLevelLabel = (budget: number, model: StoryModel): string => {
+  if (budget <= 0) return model === 'gemini-3.5-flash-lite' ? '最小 (最速)' : '低 (高速)';
+  if (budget <= 1024) return '低 (控えめ)';
+  if (budget <= 2048) return '中 (標準)';
+  if (budget <= 3072) return '高 (熟考)';
+  return model === 'gemini-4-hydrogen' || model === 'gemini-4-neon' ? '最高 (徹底熟考)' : '高 (熟考)';
+};
 
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<Tab>(Tab.Settings);
@@ -27,7 +35,7 @@ const App: React.FC = () => {
   const [storyLength, setStoryLength] = useState<StoryLength>('normal');
   const [characters, setCharacters] = useState<Character[]>([defaultCharacter]);
   const [prologue, setPrologue] = useState('');
-  const [selectedModel, setSelectedModel] = useState<StoryModel>('gemini-3.5-flash');
+  const [selectedModel, setSelectedModel] = useState<StoryModel>('gemini-4-hydrogen');
   const [historyLookbackCount, setHistoryLookbackCount] = useState<number>(4);
   const [thinkingBudget, setThinkingBudget] = useState<number>(0);
 
@@ -96,15 +104,9 @@ const App: React.FC = () => {
         setStoryLength(savedState.storyLength || 'normal');
         setCharacters(savedState.characters && savedState.characters.length > 0 ? savedState.characters : [defaultCharacter]);
         setPrologue(savedState.prologue || '');
-        let initialModel: StoryModel = 'gemini-3.5-flash';
-        if (savedState.selectedModel) {
-          const m = savedState.selectedModel;
-          if (m.includes('pro')) {
-            initialModel = 'gemini-3.1-pro-preview';
-          } else {
-            initialModel = 'gemini-3.5-flash';
-          }
-        }
+        const initialModel: StoryModel = savedState.selectedModel
+          ? resolveModelName(savedState.selectedModel)
+          : 'gemini-4-hydrogen';
         setSelectedModel(initialModel);
         setHistoryLookbackCount(savedState.historyLookbackCount || 4);
         setThinkingBudget(savedState.thinkingBudget || 0);
@@ -1066,15 +1068,9 @@ const App: React.FC = () => {
         setResearchSourceResult(parsed.researchSourceResult);
         setResearchCharacterResult1(parsed.researchCharacterResult1 || parsed.researchCharacterResult || null);
         setResearchCharacterResult2(parsed.researchCharacterResult2 || null);
-        let importedModel: StoryModel = 'gemini-3.5-flash';
-        if (parsed.selectedModel) {
-            const m = parsed.selectedModel;
-            if (m.includes('pro')) {
-                importedModel = 'gemini-3.1-pro-preview';
-            } else {
-                importedModel = 'gemini-3.5-flash';
-            }
-        }
+        const importedModel: StoryModel = parsed.selectedModel
+          ? resolveModelName(parsed.selectedModel)
+          : 'gemini-4-hydrogen';
         setSelectedModel(importedModel);
         setHistoryLookbackCount(parsed.historyLookbackCount || 4);
         setThinkingBudget(parsed.thinkingBudget || 0);
@@ -1139,7 +1135,7 @@ const App: React.FC = () => {
           setStoryLength('normal');
           setCharacters([{ ...defaultCharacter, id: `char-${Date.now()}` }]);
           setPrologue('');
-          setSelectedModel('gemini-3.5-flash');
+          setSelectedModel('gemini-4-hydrogen');
           setHistoryLookbackCount(4);
           setThinkingBudget(0);
           setResearchSourceTopic('');
@@ -1199,18 +1195,22 @@ const App: React.FC = () => {
                         onChange={(e) => setSelectedModel(e.target.value as StoryModel)}
                         className="w-full p-2 mt-1 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-400 dark:bg-slate-700 dark:border-slate-600 dark:text-white"
                     >
-                        <option value="gemini-3.5-flash">gemini-3.5-flash (推奨・高速)</option>
-                        <option value="gemini-3.1-pro-preview">gemini-3.1-pro (熟考・高品質)</option>
+                        {STORY_MODELS.map((model) => (
+                            <option key={model.id} value={model.id}>{model.label}</option>
+                        ))}
                     </select>
+                    <p className="text-xs text-slate-500 mt-1 dark:text-slate-400">
+                        {STORY_MODELS.find((m) => m.id === selectedModel)?.description}
+                    </p>
                 </div>
                 <div>
                     <label htmlFor="thinking-budget" className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-                        AIの思考時間: {thinkingBudget === 0 ? '無効 (速い)' : thinkingBudget + ' トークン'}
+                        AIの思考レベル: {getThinkingLevelLabel(thinkingBudget, selectedModel)}
                     </label>
                     <p className="text-xs text-slate-500 mb-1 dark:text-slate-400">
-                      値を増やすと、AIが執筆前に論理的な整合性を深く考えます。
+                      レベルを上げると、AIが執筆前に論理的な整合性を深く考えます。
                       <span className="text-amber-600 block sm:inline sm:ml-1 dark:text-amber-400">
-                        ※思考トークンの設定値を上げるとコストが増加します。
+                        ※思考レベルを上げると応答時間やトークン消費が増加します。
                       </span>
                     </p>
                     <input
@@ -1224,9 +1224,9 @@ const App: React.FC = () => {
                         className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-sky-500 mt-2 dark:bg-slate-600"
                     />
                     <div className="flex justify-between text-xs text-slate-400 mt-1 dark:text-slate-500">
-                        <span>無効</span>
-                        <span>普通</span>
-                        <span>最大(4k)</span>
+                        <span>最小・低</span>
+                        <span>中</span>
+                        <span>最大</span>
                     </div>
                 </div>
             </div>
@@ -1662,14 +1662,15 @@ const App: React.FC = () => {
                                                                 onClick={(e) => e.stopPropagation()}
                                                                 className="w-full p-2 text-sm bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-sky-400 transition-shadow dark:bg-slate-800 dark:border-slate-600 dark:text-white"
                                                             >
-                                                                <option value="gemini-3.5-flash">gemini-3.5-flash (推奨・高速)</option>
-                                                                <option value="gemini-3.1-pro-preview">gemini-3.1-pro (熟考・高品質)</option>
+                                                                {STORY_MODELS.map((model) => (
+                                                                    <option key={model.id} value={model.id}>{model.label}</option>
+                                                                ))}
                                                             </select>
                                                         </div>
 
                                                         <div>
                                                             <label className="block text-xs font-medium text-slate-600 mb-1 dark:text-slate-300">
-                                                                思考時間: <span className="font-bold">{thinkingBudget === 0 ? '無効' : thinkingBudget}</span>
+                                                                思考レベル: <span className="font-bold">{getThinkingLevelLabel(thinkingBudget, selectedModel)}</span>
                                                             </label>
                                                             <input
                                                                 type="range"

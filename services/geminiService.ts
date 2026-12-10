@@ -1,5 +1,5 @@
 
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import type { GroundingSource, Character, ResearchResult, StoryLength, StoryGenerationResult, StoryModel, SceneMetadata } from '../types';
 
 export const normalizeLineBreaks = (text: string | null | undefined): string => {
@@ -12,12 +12,37 @@ export const normalizeLineBreaks = (text: string | null | undefined): string => 
     .replace(/\r/g, '\n');
 };
 
-export const resolveModelName = (modelName: string): string => {
+export const resolveModelName = (modelName: string): StoryModel => {
   const model = modelName.trim().toLowerCase();
-  if (model.includes('pro') || model.includes('3.1-pro') || model.includes('2.5-pro')) {
-    return 'gemini-3.1-pro-preview';
+  if (model === 'gemini-4-carbon' || model.includes('carbon')) {
+    return 'gemini-4-carbon';
   }
-  return 'gemini-3.5-flash';
+  if (model === 'gemini-4-argon' || model.includes('argon')) {
+    return 'gemini-4-argon';
+  }
+  if (model === 'gemini-4-neon' || model.includes('neon') || model.includes('pro') || model.includes('3.1-pro') || model.includes('2.5-pro')) {
+    return 'gemini-4-neon';
+  }
+  if (model === 'gemini-3.5-flash-lite' || model.includes('lite')) {
+    return 'gemini-3.5-flash-lite';
+  }
+  return 'gemini-4-hydrogen';
+};
+
+const getThinkingConfig = (model: StoryModel, thinkingBudget: number): { thinkingLevel: ThinkingLevel } => {
+  if (model === 'gemini-3.5-flash-lite') {
+    if (thinkingBudget <= 0) return { thinkingLevel: ThinkingLevel.MINIMAL };
+    if (thinkingBudget <= 1024) return { thinkingLevel: ThinkingLevel.LOW };
+    if (thinkingBudget <= 2048) return { thinkingLevel: ThinkingLevel.MEDIUM };
+    return { thinkingLevel: ThinkingLevel.HIGH };
+  }
+
+  if (thinkingBudget <= 1024) return { thinkingLevel: ThinkingLevel.LOW };
+  if (thinkingBudget <= 2048) return { thinkingLevel: ThinkingLevel.MEDIUM };
+  if (thinkingBudget >= 4096 && (model === 'gemini-4-hydrogen' || model === 'gemini-4-neon')) {
+    return { thinkingLevel: ThinkingLevel.XHIGH };
+  }
+  return { thinkingLevel: ThinkingLevel.HIGH };
 };
 
 async function retryWithBackoff<T>(fn: () => Promise<T>, retries = 3, delay = 1000): Promise<T> {
@@ -43,7 +68,7 @@ export const researchWithGoogle = async (apiKey: string, prompt: string, type: '
         : "キャラクターの詳細（性格、口調、行動原理、動機、過去の経歴、トラウマや重要な出来事）に絞る。世界観やあらすじの解説は、キャラクターの理解に必須な場合を除き省略する。";
 
     const response = await retryWithBackoff(() => ai.models.generateContent({
-        model: "gemini-3.5-flash",
+        model: "gemini-4-hydrogen",
         contents: `あなたは情報を要約するAIです。後続のAIが直接読み込むことを想定し、以下の指示に従ってトピックを要約してください。
 # 指示
 - ${focusInstruction}
@@ -93,7 +118,7 @@ ${researchText || 'なし'}
 `;
 
   const response = await retryWithBackoff(() => ai.models.generateContent({
-    model: 'gemini-3.5-flash',
+    model: 'gemini-4-hydrogen',
     contents: prompt,
     config: {
       responseMimeType: "application/json",
@@ -269,13 +294,11 @@ export const continueStory = async (
       }
   };
 
-  // Only add thinkingConfig if thinkingBudget is greater than 0
-  if (thinkingBudget > 0) {
-      config.thinkingConfig = { thinkingBudget };
-  }
+  const resolvedModel = resolveModelName(modelName);
+  config.thinkingConfig = getThinkingConfig(resolvedModel, thinkingBudget);
 
   const response = await retryWithBackoff(() => ai.models.generateContent({
-    model: resolveModelName(modelName),
+    model: resolvedModel,
     contents: finalPrompt,
     config: config
   }));
@@ -370,13 +393,11 @@ ${rewriteInstruction}
       }
   };
 
-  // Only add thinkingConfig if thinkingBudget is greater than 0
-  if (thinkingBudget > 0) {
-      config.thinkingConfig = { thinkingBudget };
-  }
+  const resolvedModel = resolveModelName(modelName);
+  config.thinkingConfig = getThinkingConfig(resolvedModel, thinkingBudget);
 
   const response = await retryWithBackoff(() => ai.models.generateContent({
-    model: resolveModelName(modelName),
+    model: resolvedModel,
     contents: prompt,
     config: config
   }));
@@ -408,7 +429,7 @@ ${recentHistory.join('\n\n')}
 # 提案
 `;
   const response = await retryWithBackoff(() => ai.models.generateContent({
-    model: 'gemini-3.5-flash',
+    model: 'gemini-4-hydrogen',
     contents: prompt,
     config: {
       responseMimeType: "application/json",
